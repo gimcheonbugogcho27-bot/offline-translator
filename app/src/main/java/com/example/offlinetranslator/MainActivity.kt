@@ -3,10 +3,12 @@ package com.example.offlinetranslator
 import android.app.Activity
 import android.content.Context
 import android.os.Bundle
+import android.util.Log
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ProgressBar
 import android.widget.Spinner
@@ -31,6 +33,8 @@ class MainActivity : Activity() {
     private lateinit var statusText: TextView
     private lateinit var outputText: TextView
     private lateinit var historyText: TextView
+    private lateinit var wifiOnlyCheck: CheckBox
+    private lateinit var retryButton: Button
 
     // ML Kit이 지원하는 전체 언어 코드 (표시 이름 기준 정렬)
     private val langCodes: List<String> =
@@ -41,6 +45,9 @@ class MainActivity : Activity() {
 
     // 전체 언어팩 다운로드가 진행 중인지 여부
     private var bulkDownloadRunning = false
+    // 받지 못한 언어와 마지막 오류 내용
+    private val failedCodes = mutableListOf<String>()
+    private var lastError: String? = null
 
     private val prefs by lazy { getSharedPreferences("translator", Context.MODE_PRIVATE) }
 
@@ -57,6 +64,8 @@ class MainActivity : Activity() {
         statusText = findViewById(R.id.statusText)
         outputText = findViewById(R.id.outputText)
         historyText = findViewById(R.id.historyText)
+        wifiOnlyCheck = findViewById(R.id.wifiOnlyCheck)
+        retryButton = findViewById(R.id.retryButton)
 
         val names = langCodes.map { displayName(it) }
         val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, names)
@@ -83,6 +92,7 @@ class MainActivity : Activity() {
             targetSpinner.setSelection(s)
         }
         translateButton.setOnClickListener { doTranslate() }
+        retryButton.setOnClickListener { downloadAllLanguages(failedCodes.toList()) }
 
         refreshHistory()
         // 앱을 열 때 모든 언어팩을 받아 둡니다 (이미 받은 언어는 건너뜀)
@@ -96,41 +106,66 @@ class MainActivity : Activity() {
     }
 
     // 영어↔각 언어 쌍을 하나씩 받습니다. 쌍을 받으면 그 언어의 언어팩도 함께 받아집니다.
-    // 용량이 크므로 와이파이에서만 받습니다.
-    private fun downloadAllLanguages() {
+    // 한 언어가 실패해도 멈추지 않고 나머지를 계속 받으며, 실패한 언어는 마지막에 알려 줍니다.
+    private fun downloadAllLanguages(codes: List<String> = langCodes.filter { it != TranslateLanguage.ENGLISH }) {
         if (bulkDownloadRunning) return
         bulkDownloadRunning = true
-        val targets = langCodes.filter { it != TranslateLanguage.ENGLISH }
-        val total = targets.size
+        failedCodes.clear()
+        lastError = null
+        retryButton.visibility = View.GONE
+        val total = codes.size
 
         fun step(i: Int) {
             if (i >= total) {
-                bulkDownloadRunning = false
-                setBusy(false, "모든 언어팩 준비 완료. 이제 인터넷 없이 번역할 수 있습니다.")
+                finishBulkDownload()
                 return
             }
-            val code = targets[i]
+            val code = codes[i]
             // 번역 버튼은 잠그지 않고 진행 상황만 보여 줍니다
             progressBar.visibility = View.VISIBLE
-            statusText.text = "언어팩 받는 중 ${i + 1} / $total (${displayName(code)}) · 와이파이에서 받습니다"
+            statusText.text = "언어팩 받는 중 ${i + 1} / $total (${displayName(code)})"
             val translator = Translation.getClient(
                 TranslatorOptions.Builder()
                     .setSourceLanguage(TranslateLanguage.ENGLISH)
                     .setTargetLanguage(code)
                     .build()
             )
-            translator.downloadModelIfNeeded(DownloadConditions.Builder().requireWifi().build())
+            translator.downloadModelIfNeeded(downloadConditions())
                 .addOnSuccessListener {
                     translator.close()
                     step(i + 1)
                 }
                 .addOnFailureListener { e ->
                     translator.close()
-                    bulkDownloadRunning = false
-                    setBusy(false, "${displayName(code)} 언어팩 받기 실패: ${e.message}. 와이파이 연결 후 앱을 다시 여세요.")
+                    Log.w("Translator", "언어팩 실패: $code", e)
+                    failedCodes.add(code)
+                    lastError = e.message
+                    step(i + 1)
                 }
         }
         step(0)
+    }
+
+    private fun downloadConditions(): DownloadConditions =
+        if (wifiOnlyCheck.isChecked) {
+            DownloadConditions.Builder().requireWifi().build()
+        } else {
+            DownloadConditions.Builder().build()
+        }
+
+    private fun finishBulkDownload() {
+        bulkDownloadRunning = false
+        progressBar.visibility = View.GONE
+        if (failedCodes.isEmpty()) {
+            retryButton.visibility = View.GONE
+            statusText.text = "모든 언어팩 준비 완료. 이제 인터넷 없이 번역할 수 있습니다."
+        } else {
+            val names = failedCodes.joinToString(", ") { displayName(it) }
+            retryButton.visibility = View.VISIBLE
+            statusText.text = "받지 못한 언어 ${failedCodes.size}개: $names\n" +
+                "마지막 오류: $lastError\n" +
+                "인터넷 연결과 저장 공간을 확인한 뒤 '실패한 언어 다시 받기'를 누르세요."
+        }
     }
 
     private fun displayName(code: String): String =
@@ -155,8 +190,8 @@ class MainActivity : Activity() {
             setBusy(false, "원래 언어와 번역할 언어가 같습니다. 언어를 다르게 골라 주세요.")
             return
         }
-        setBusy(true, "언어팩 확인 중... (처음에만 인터넷이 필요하며, 언어마다 약 30MB 안팎입니다)")
-        getTranslator(src, tgt).downloadModelIfNeeded(DownloadConditions.Builder().build())
+        setBusy(true, "언어팩 확인 중... (처음에만 인터넷이 필요합니다)")
+        getTranslator(src, tgt).downloadModelIfNeeded(downloadConditions())
             .addOnSuccessListener {
                 setBusy(false, "준비 완료. 이제 인터넷 없이 번역할 수 있습니다.")
                 onReady()
