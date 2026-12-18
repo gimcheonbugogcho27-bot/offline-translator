@@ -44,6 +44,9 @@ class MainActivity : Activity() {
 
     private val handler = Handler(Looper.getMainLooper())
 
+    // 이미 언어팩을 받은 언어 코드 모음 (다시 확인하지 않고 바로 사용하기 위해)
+    private val readyLangs = HashSet<String>()
+
     // 전체 언어팩 다운로드가 진행 중인지 여부
     private var bulkDownloadRunning = false
     // 자동 재시도 횟수 (최대 3번)
@@ -135,6 +138,8 @@ class MainActivity : Activity() {
             translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
                 .addOnSuccessListener {
                     translator.close()
+                    readyLangs.add(code)
+                    readyLangs.add(TranslateLanguage.ENGLISH)
                     step(i + 1)
                 }
                 .addOnFailureListener { e ->
@@ -195,9 +200,17 @@ class MainActivity : Activity() {
             setBusy(false, "원래 언어와 번역할 언어가 같습니다. 언어를 다르게 골라 주세요.")
             return
         }
+        // 이미 받은 언어끼리의 조합이면 다시 확인하지 않고 바로 준비 완료
+        if (src in readyLangs && tgt in readyLangs) {
+            setBusy(false, "준비 완료. 이제 인터넷 없이 번역할 수 있습니다.")
+            onReady()
+            return
+        }
         setBusy(true, "언어팩 확인 중... (처음에만 인터넷이 필요합니다)")
         getTranslator(src, tgt).downloadModelIfNeeded(DownloadConditions.Builder().build())
             .addOnSuccessListener {
+                readyLangs.add(src)
+                readyLangs.add(tgt)
                 setBusy(false, "준비 완료. 이제 인터넷 없이 번역할 수 있습니다.")
                 onReady()
             }
