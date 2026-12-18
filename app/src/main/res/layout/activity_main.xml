@@ -68,19 +68,6 @@
             android:text="준비 중..."
             android:textSize="14sp" />
 
-        <CheckBox
-            android:id="@+id/wifiOnlyCheck"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="와이파이에서만 받기 (끄면 모바일 데이터도 사용)" />
-
-        <Button
-            android:id="@+id/retryButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:text="실패한 언어 다시 받기"
-            android:visibility="gone" />
 
         <TextView
             android:id="@+id/outputText"
