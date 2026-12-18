@@ -39,6 +39,9 @@ class MainActivity : Activity() {
     // 언어 쌍별 번역기 (예: "ko>en") 를 재사용합니다
     private val translators = HashMap<String, Translator>()
 
+    // 전체 언어팩 다운로드가 진행 중인지 여부
+    private var bulkDownloadRunning = false
+
     private val prefs by lazy { getSharedPreferences("translator", Context.MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -82,14 +85,52 @@ class MainActivity : Activity() {
         translateButton.setOnClickListener { doTranslate() }
 
         refreshHistory()
-        // 처음 실행 시 선택된 언어 쌍의 언어팩을 미리 받아 둡니다
-        prepareModel {}
+        // 앱을 열 때 모든 언어팩을 받아 둡니다 (이미 받은 언어는 건너뜀)
+        downloadAllLanguages()
     }
 
     override fun onDestroy() {
         translators.values.forEach { it.close() }
         translators.clear()
         super.onDestroy()
+    }
+
+    // 영어↔각 언어 쌍을 하나씩 받습니다. 쌍을 받으면 그 언어의 언어팩도 함께 받아집니다.
+    // 용량이 크므로 와이파이에서만 받습니다.
+    private fun downloadAllLanguages() {
+        if (bulkDownloadRunning) return
+        bulkDownloadRunning = true
+        val targets = langCodes.filter { it != TranslateLanguage.ENGLISH }
+        val total = targets.size
+
+        fun step(i: Int) {
+            if (i >= total) {
+                bulkDownloadRunning = false
+                setBusy(false, "모든 언어팩 준비 완료. 이제 인터넷 없이 번역할 수 있습니다.")
+                return
+            }
+            val code = targets[i]
+            // 번역 버튼은 잠그지 않고 진행 상황만 보여 줍니다
+            progressBar.visibility = View.VISIBLE
+            statusText.text = "언어팩 받는 중 ${i + 1} / $total (${displayName(code)}) · 와이파이에서 받습니다"
+            val translator = Translation.getClient(
+                TranslatorOptions.Builder()
+                    .setSourceLanguage(TranslateLanguage.ENGLISH)
+                    .setTargetLanguage(code)
+                    .build()
+            )
+            translator.downloadModelIfNeeded(DownloadConditions.Builder().requireWifi().build())
+                .addOnSuccessListener {
+                    translator.close()
+                    step(i + 1)
+                }
+                .addOnFailureListener { e ->
+                    translator.close()
+                    bulkDownloadRunning = false
+                    setBusy(false, "${displayName(code)} 언어팩 받기 실패: ${e.message}. 와이파이 연결 후 앱을 다시 여세요.")
+                }
+        }
+        step(0)
     }
 
     private fun displayName(code: String): String =
